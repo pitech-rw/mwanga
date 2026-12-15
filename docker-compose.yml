@@ -1,4 +1,19 @@
 services:
+  # One-shot: applies migrations once per `docker compose up`, before any API replica starts.
+  migrate:
+    image: pitechrw/mwanga-server:latest
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?schema=public
+      RUN_MIGRATIONS: "true"
+    # The entrypoint migrates, then execs this command and exits.
+    command: ["true"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
   server:
     image: pitechrw/mwanga-server:latest
     ports:
@@ -8,9 +23,13 @@ services:
     environment:
       # In Compose, localhost is the server container — use the postgres service name.
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?schema=public
+      # Migrations are applied by the `migrate` service, so replicas never race on them.
+      RUN_MIGRATIONS: "false"
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   web:
