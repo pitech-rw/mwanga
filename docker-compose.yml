@@ -1,60 +1,76 @@
+# Deploys exact commits: images are tagged with the commit SHA by CI, never `latest`.
+#
+#   IMAGE_TAG   commit SHA to run; scripts/deploy.sh passes it (IMAGE_TAG=<sha> ./scripts/deploy.sh)
+#   NODE_ENV    set in this host's .env: staging | production. It picks the web image
+#               (<sha>-staging / <sha>-production) and the server's extra env file .env.<NODE_ENV>.
+#
+# Server variables: .env (shared) then .env.<NODE_ENV> (optional; overrides .env).
+#
+# Database: the server uses DATABASE_URL from those env files.
+#   production  external Postgres (Supabase); no postgres container is pulled or started.
+#   staging     to run the bundled postgres container, set in .env:
+#                 COMPOSE_PROFILES=local-db
+#                 DATABASE_URL=postgresql://<user>:<password>@postgres:5432/<db>?schema=public
+#               (host `postgres` = the container; plus POSTGRES_USER/PASSWORD/DB for it)
+
+x-server-env-files: &server-env-files
+  - .env
+  - path: .env.${NODE_ENV:?set NODE_ENV (staging or production) in .env}
+    required: false
+
 services:
   # One-shot: applies migrations once per `docker compose up`, before any API replica starts.
   migrate:
-    image: pitechrw/mwanga-server:latest
-    env_file:
-      - .env
+    image: pitechrw/mwanga-server:${IMAGE_TAG:?set IMAGE_TAG to the commit SHA to deploy}
+    env_file: *server-env-files
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?schema=public
       RUN_MIGRATIONS: "true"
     # The entrypoint migrates, then execs this command and exits.
     command: ["true"]
     depends_on:
       postgres:
         condition: service_healthy
+        required: false # only when the local-db profile is enabled
     restart: "no"
 
   server:
-    image: pitechrw/mwanga-server:latest
+    image: pitechrw/mwanga-server:${IMAGE_TAG:?set IMAGE_TAG to the commit SHA to deploy}
     ports:
       - "127.0.0.1:3005:3005"
-    env_file:
-      - .env
+    env_file: *server-env-files
     environment:
-      # In Compose, localhost is the server container — use the postgres service name.
-      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?schema=public
       # Migrations are applied by the `migrate` service, so replicas never race on them.
       RUN_MIGRATIONS: "false"
     depends_on:
       postgres:
         condition: service_healthy
+        required: false # only when the local-db profile is enabled
       migrate:
         condition: service_completed_successfully
     restart: unless-stopped
 
   web:
-    image: pitechrw/mwanga-web:latest
+    # NEXT_PUBLIC_* values are baked in at build time, so each environment has its own web image.
+    image: pitechrw/mwanga-web:${IMAGE_TAG:?set IMAGE_TAG to the commit SHA to deploy}-${NODE_ENV:?set NODE_ENV (staging or production) in .env}
     ports:
       - "127.0.0.1:3000:3000"
     env_file:
       - .env
     environment:
-      # Shared .env is for the API — do not inherit PORT=3005 or NODE_ENV=development.
+      # Shared .env is for the API — do not inherit PORT=3005 or NODE_ENV=staging.
       PORT: 3000
       NODE_ENV: production
       HOSTNAME: 0.0.0.0
     restart: unless-stopped
 
+  # Local database for staging/dev only. Disabled unless COMPOSE_PROFILES includes local-db.
   postgres:
     image: postgres:16-alpine
+    profiles: [local-db]
     ports:
       - "127.0.0.1:5432:5432"
     env_file:
-      - .env
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
+      - .env # POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]

@@ -1,36 +1,45 @@
-name: Publish to Docker Hub
+name: Build staging images
+
+# Every pull request to main, and every push to main, builds images tagged with the commit SHA:
+#
+#   <namespace>/mwanga-server:<sha>          one server image for every environment (config is runtime)
+#   <namespace>/mwanga-web:<sha>-staging     web bundle with the staging API URL baked in
+#
+# Nothing is tagged `latest`, so no host changes until someone deploys a SHA on purpose
+# (scripts/deploy.sh). After testing a SHA on staging, build its production web image with the
+# "Build production web image" workflow; production then runs the same server image.
+#
+# Configuration:
+#   secrets DOCKERHUB_USERNAME, DOCKERHUB_TOKEN           repository secrets
+#   vars    NEXT_PUBLIC_GOOGLE_MAPS_API_KEY              repository variable (same for every environment)
+#   vars    NEXT_PUBLIC_API_URL                          on the GitHub Environment "staging"
 
 on:
- pull_request:
-  branches:
-    - main
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
 
 concurrency:
-  group: docker-hub-${{ github.ref }}
+  group: staging-images-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build-and-push:
+  build:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: server
-            context: ./server
-            file: ./server/Dockerfile
-            target: production
-            image: mwanga-server
-          - name: web
-            context: ./web
-            file: ./web/Dockerfile
-            target: runner
-            image: mwanga-web
+    environment: staging
+    env:
+      # On pull_request, github.sha is GitHub's temporary merge commit; tag (and build) the PR head instead.
+      SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      NAMESPACE: ${{ secrets.DOCKERHUB_USERNAME }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           submodules: recursive
 
       - name: Set up Docker Buildx
@@ -42,16 +51,37 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build and push ${{ matrix.name }}
+      - name: Build and push server
         uses: docker/build-push-action@v6
         with:
-          context: ${{ matrix.context }}
-          file: ${{ matrix.file }}
-          target: ${{ matrix.target }}
+          context: ./server
+          file: ./server/Dockerfile
+          target: production
           push: true
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/${{ matrix.image }}:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/${{ matrix.image }}:${{ github.sha }}
-          build-args: ${{ matrix.name == 'web' && format('NEXT_PUBLIC_API_URL={0}', vars.NEXT_PUBLIC_API_URL || 'https://staging-bn.mwanga.app') || '' }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: ${{ env.NAMESPACE }}/mwanga-server:${{ env.SHA }}
+          cache-from: type=gha,scope=server
+          cache-to: type=gha,scope=server,mode=max
+
+      - name: Build and push web (staging)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./web
+          file: ./web/Dockerfile
+          target: runner
+          push: true
+          tags: ${{ env.NAMESPACE }}/mwanga-web:${{ env.SHA }}-staging
+          build-args: |
+            NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL }}
+            NEXT_PUBLIC_GOOGLE_MAPS_API_KEY=${{ vars.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY }}
+          cache-from: type=gha,scope=web-staging
+          cache-to: type=gha,scope=web-staging,mode=max
+
+      - name: Summary
+        run: |
+          {
+            echo "### Images for \`${SHA}\`"
+            echo "- \`${NAMESPACE}/mwanga-server:${SHA}\`"
+            echo "- \`${NAMESPACE}/mwanga-web:${SHA}-staging\`"
+            echo
+            echo "Deploy to staging: \`IMAGE_TAG=${SHA} ./scripts/deploy.sh\` (host .env has NODE_ENV=staging)."
+          } >> "$GITHUB_STEP_SUMMARY"
