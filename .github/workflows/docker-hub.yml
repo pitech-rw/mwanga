@@ -51,7 +51,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build and push server
+      - name: Build and push server app
         uses: docker/build-push-action@v6
         with:
           context: ./server
@@ -62,7 +62,7 @@ jobs:
           cache-from: type=gha,scope=server
           cache-to: type=gha,scope=server,mode=max
 
-      - name: Build and push web (staging)
+      - name: Build and push web app
         uses: docker/build-push-action@v6
         with:
           context: ./web
@@ -83,5 +83,5 @@ jobs:
             echo "- \`${NAMESPACE}/mwanga-server:${SHA}\`"
             echo "- \`${NAMESPACE}/mwanga-web:${SHA}-staging\`"
             echo
-            echo "Deploy to staging: \`IMAGE_TAG=${SHA} ./scripts/deploy.sh\` (host .env has NODE_ENV=staging)."
+            echo "Deploy : \`IMAGE_TAG=${SHA} ./scripts/deploy.sh\` (host .env has NODE_ENV=staging)."
           } >> "$GITHUB_STEP_SUMMARY"
