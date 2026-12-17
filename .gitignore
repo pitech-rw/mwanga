@@ -1,0 +1,7 @@
+# Deploy hosts keep .env and .env.<NODE_ENV> next to docker-compose.yml: never commit them.
+.env
+.env.*
+!.env.example
+misc
+scripts
+.cursor
